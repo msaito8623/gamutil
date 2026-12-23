@@ -373,3 +373,32 @@ test_that('plot_contour too.far masks at least some cells.', {
 			    axis.len = 20, too.far = 0.05)
 	expect_warning(ggplot_build(plt), 'non-finite')
 })
+test_that('plot_contour with summed=FALSE handles variable k in te().', {
+	set.seed(123)
+	dat <- data.frame(
+		x = runif(120),
+		y = runif(120),
+		f = factor(sample(c('a', 'b'), 120, replace = TRUE))
+	)
+	dat$z <- sin(2 * pi * dat$x) * cos(2 * pi * dat$y) +
+		 ifelse(dat$f == 'b', 0.5 * dat$x, 0) + rnorm(120, 0, 0.2)
+
+	kn <- 5
+	knv <- c(4, 5)
+	mdl_var <- mgcv::gam(z ~ te(x, y, k = kn), data = dat)
+	mdl_lit <- mgcv::gam(z ~ te(x, y, k = 5), data = dat)
+	plt_var <- plot_contour(mdl_var, view = c('x', 'y'), summed = FALSE,
+				axis.len = 15)
+	plt_lit <- plot_contour(mdl_lit, view = c('x', 'y'), summed = FALSE,
+				axis.len = 15)
+	expect_s3_class(plt_var, 'ggplot')
+	expect_equal(ggplot_build(plt_var)$data[[1]]$fill,
+		     ggplot_build(plt_lit)$data[[1]]$fill)
+
+	mdl_vec <- mgcv::gam(z ~ te(x, y, k = knv, by = f), data = dat)
+	plt_vec <- plot_contour(mdl_vec, view = c('x', 'y'),
+				cond = list(f = c('a', 'b')),
+				summed = FALSE, axis.len = 15)
+	expect_s3_class(plt_vec, 'ggplot')
+	expect_equal(length(levels(ggplot_build(plt_vec)$data[[1]]$PANEL)), 2)
+})

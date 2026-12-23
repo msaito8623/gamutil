@@ -120,7 +120,7 @@ add_fit <- function (ndat, mdl, terms=NULL, cond=list(), terms.size='min',
 		# The downstream regexes only handle plain spaces, so collapse
 		# all whitespace runs to a single space before parsing.
 		cols <- gsub('[[:space:]]+', ' ', cols)
-		cols <- strsplit(cols, split=' \\+ ')[[1]]
+		cols <- split_rhs_terms(cols)
 		pos <- find.pos(cols, terms, cond, terms.size,
 				include.parametric)
 		if (!any(pos)) {
@@ -207,10 +207,108 @@ find.pos <- function (cols, terms, cond, terms.size,
 	}
 	return(pos)
 }
+# Track parenthesis/bracket/brace depth and quote state across characters.
+# Opening delimiters receive the outer depth before incrementing; closing
+# delimiters receive the outer depth after decrementing, so top-level ',' in
+# a smooth call has depth == 1 and top-level '+' on a formula RHS has depth == 0.
+scan_char_state <- function (chars) {
+	n <- length(chars)
+	depths <- integer(n)
+	in_q <- logical(n)
+	depth <- 0L
+	quote_char <- ''
+	escaped <- FALSE
+	for (i in seq_len(n)) {
+		ch <- chars[i]
+		if (nzchar(quote_char)) {
+			in_q[i] <- TRUE
+			depths[i] <- depth
+			if (escaped) {
+				escaped <- FALSE
+			} else if (ch == '\\') {
+				escaped <- TRUE
+			} else if (ch == quote_char) {
+				quote_char <- ''
+			}
+		} else if (ch == '"' || ch == "'") {
+			quote_char <- ch
+			in_q[i] <- TRUE
+			depths[i] <- depth
+		} else if (ch == '(' || ch == '[' || ch == '{') {
+			depths[i] <- depth
+			depth <- depth + 1L
+		} else if (ch == ')' || ch == ']' || ch == '}') {
+			depth <- depth - 1L
+			depths[i] <- depth
+		} else {
+			depths[i] <- depth
+		}
+	}
+	list(depth=depths, in_quote=in_q)
+}
+# Split a collapsed formula RHS on top-level '+' operators so '+' inside
+# smooth arguments (e.g., s(x, k = kn + 1)) does not split a term.
+split_rhs_terms <- function (rhs) {
+	chars <- strsplit(rhs, '', fixed=TRUE)[[1]]
+	n <- length(chars)
+	if (n == 0L) return(character(0))
+	state <- scan_char_state(chars)
+	split_idx <- which(chars == '+' & state$depth == 0L &
+			   !state$in_quote)
+	bounds <- c(0L, split_idx, n + 1L)
+	out <- character(length(bounds) - 1L)
+	for (idx in seq_along(out)) {
+		lo <- bounds[idx] + 1L
+		hi <- bounds[idx + 1L] - 1L
+		if (lo <= hi) {
+			out[idx] <- trimws(paste(chars[lo:hi], collapse=''))
+		}
+	}
+	out[nzchar(out)]
+}
 remove.k <- function (pos) {
-	pos <- gsub(', *k *= *[0-9]+', '',pos)
-	pos <- gsub(', *k *= *c\\([0-9, ]+\\)', '',pos)
-	return(pos)
+	vapply(pos, remove_k_one, character(1), USE.NAMES=FALSE)
+}
+# Strip top-level ", k = <expr>" arguments from smooth terms regardless of
+# whether <expr> is a literal integer, a variable name, or a call such as
+# c(kn1, kn2).
+remove_k_one <- function (s) {
+	if (is.na(s) || !grepl('^(s|te|ti|t2)[[:space:]]*\\(', s)) {
+		return(s)
+	}
+	chars <- strsplit(s, '', fixed=TRUE)[[1]]
+	n <- length(chars)
+	if (n == 0L) return(s)
+
+	state <- scan_char_state(chars)
+	keep <- rep(TRUE, n)
+	i <- 1L
+	while (i <= n) {
+		if (chars[i] == ',' && state$depth[i] == 1L &&
+		    !state$in_quote[i]) {
+			rest <- paste(chars[i:n], collapse='')
+			m <- regexpr('^,[[:space:]]*k[[:space:]]*=([^=]|$)',
+				     rest)
+			if (m > 0L) {
+				eq_pos <- regexpr('=', rest, fixed=TRUE)
+				j <- i + eq_pos
+				while (j <= n) {
+					if (!state$in_quote[j] &&
+					    (state$depth[j] == 0L ||
+					     (state$depth[j] == 1L &&
+					      chars[j] == ','))) {
+						break
+					}
+					j <- j + 1L
+				}
+				keep[i:(j - 1L)] <- FALSE
+				i <- j
+				next
+			}
+		}
+		i <- i + 1L
+	}
+	paste(chars[keep], collapse='')
 }
 pos.max <- function (x, terms) {
 	return(any(x%in%terms))
