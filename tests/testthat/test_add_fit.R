@@ -278,3 +278,52 @@ test_that('joint.se on a smooth-only model is close to the marginal SE.', {
 	# SEs should be in the same ballpark (within ~10%).
 	expect_lt(max(abs(joint$se - marg$se) / marg$se), 0.10)
 })
+test_that('add_fit handles variable and expression k arguments in smooths.', {
+	set.seed(123)
+	dat <- data.frame(
+		x = runif(120),
+		y = runif(120),
+		f = factor(sample(c('a', 'b'), 120, replace = TRUE))
+	)
+	dat$z <- sin(2 * pi * dat$x) * cos(2 * pi * dat$y) +
+		 ifelse(dat$f == 'b', 0.5 * dat$x, 0) + rnorm(120, 0, 0.2)
+
+	kn <- 5
+	knv <- c(4, 5)
+	mdl_var <- mgcv::gam(z ~ te(x, y, k = kn), data = dat)
+	mdl_lit <- mgcv::gam(z ~ te(x, y, k = 5), data = dat)
+	nd <- mdl_to_ndat(mdl_var, target = c('x', 'y'), len = 10)
+
+	for (ts in c('min', 'medium', 'max')) {
+		out_var <- add_fit(nd, mdl_var, terms = c('x', 'y'),
+				   terms.size = ts, ci.mult = 1)
+		out_lit <- add_fit(nd, mdl_lit, terms = c('x', 'y'),
+				   terms.size = ts, ci.mult = 1)
+		expect_equal(out_var$fit, out_lit$fit)
+		expect_equal(out_var$se, out_lit$se)
+		expect_gt(diff(range(out_var$fit)), 0)
+	}
+
+	mdl_by1 <- mgcv::gam(z ~ s(x, k = kn + 1) + te(x, y, by = f, k = c(kn, 4)),
+			     data = dat)
+	mdl_by2 <- mgcv::gam(z ~ s(x, k = 6) + te(x, y, by = f, k = c(5, 4)),
+			     data = dat)
+	nd_by <- mdl_to_ndat(mdl_by1, target = c('x', 'y'),
+			     cond = list(f = 'a'), len = 10)
+	out_by1 <- add_fit(nd_by, mdl_by1, terms = c('x', 'y'),
+			   cond = list(f = 'a'), terms.size = 'medium',
+			   ci.mult = 1)
+	out_by2 <- add_fit(nd_by, mdl_by2, terms = c('x', 'y'),
+			   cond = list(f = 'a'), terms.size = 'medium',
+			   ci.mult = 1)
+	expect_equal(out_by1$fit, out_by2$fit)
+	expect_equal(out_by1$se, out_by2$se)
+})
+test_that('remove.k strips top-level k expressions without touching predictors named k.', {
+	expect_equal(gamutil:::remove.k('te(x, y, k = kn)'), 'te(x, y)')
+	expect_equal(gamutil:::remove.k('te(x, y, k = c(kn1, kn2))'), 'te(x, y)')
+	expect_equal(gamutil:::remove.k('te(x, y, k = kn, by = f)'), 'te(x, y, by = f)')
+	expect_equal(gamutil:::remove.k('te(x,y,k=c(kn1,kn2)):fa'), 'te(x,y):fa')
+	expect_equal(gamutil:::remove.k('te(x, k, k = kn)'), 'te(x, k)')
+	expect_equal(gamutil:::remove.k('s(k)'), 's(k)')
+})
